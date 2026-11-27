@@ -17,14 +17,7 @@
   --radius: 8px; --row-hover: #F5F8FF; --row-exclude: #FFF8F8;
   --computed-bg: #F5F8FF;
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --bg:#0B1120; --surface:#111827; --surface2:#1F2937; --border:#374151;
-  --text:#E5E7EB; --muted:#9CA3AF; --our:#60A5FA; --our-bg:#172554;
-  --courier:#FF7070; --courier-bg:#2A1515; --accent:#60A5FA; --accent-hover:#93C5FD;
-  --warn:#FBBF24; --warn-bg:#1C1800; --success:#34D399; --success-bg:#001A10;
-  --danger:#FF7070; --danger-bg:#2A1515; --row-hover:#1E293B; --row-exclude:#1F1010;
-  --computed-bg:#172554;
-}}
+
 :root[data-theme="dark"] {
   --bg:#0B1120; --surface:#111827; --surface2:#1F2937; --border:#374151;
   --text:#E5E7EB; --muted:#9CA3AF; --our:#60A5FA; --our-bg:#172554;
@@ -236,7 +229,7 @@ function calcMaterial(boxCode, tempZone) {
     <button class="btn" id="btn-import-photo" title="사진 속 송장번호와 클레임 송장이 일치하면 사진 칸에 등록">🖼 사진 가져오기</button>
     <button class="btn" id="btn-save-photo" title="체크한 행의 사진을 원래 파일명으로 저장" disabled>💾 사진저장</button>
     <button class="btn" id="btn-import-wb" title="통합내역 데이터 가져오기">📥 통합내역 가져오기</button>
-    <button class="btn" id="btn-export-csv" title="현재 탭·필터 기준 CSV 내보내기">⬇ CSV 내보내기</button>
+    <button class="btn" id="btn-export-csv" title="현재 탭·필터 기준 엑셀 내보내기">⬇ 엑셀 내보내기</button>
     <button class="btn" id="btn-reset-data" title="Excel 원본 데이터로 초기화">↺ 초기화</button>
     <button class="btn danger" id="btn-del-sel" disabled>🗑 선택 삭제 (<span id="sel-count">0</span>)</button>
     <button class="btn primary" id="btn-add">+ 신규 추가</button>
@@ -1297,7 +1290,11 @@ function render() {
   renderClaims(); renderMagang(); renderCourier(); renderStock();
 }
 
-function exportClaimsCsv() {
+function loadExcelJS() {
+  if (window.ExcelJS) return Promise.resolve();
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js'; s.onload = res; s.onerror = () => rej(new Error('엑셀 모듈을 불러오지 못했습니다')); document.head.appendChild(s); });
+}
+async function exportClaimsCsv() {
   const magang = currentView === 'magang', courier = currentView === 'courier', stock = currentView === 'stock';
   const tbody = document.getElementById(stock ? 'tbody-stock' : courier ? 'tbody-courier' : magang ? 'tbody-magang' : 'tbody-claims');
   const table = tbody.closest('table');
@@ -1310,14 +1307,48 @@ function exportClaimsCsv() {
     return keep.map(i => { const td = tds[i]; if (!td) return ''; const ip = td.querySelector('input'); let t = ip ? ip.value.trim() : td.textContent.trim(); if (td.classList.contains('num')) t = t === '-' ? '' : t.replace(/,/g, ''); return t; });
   });
   if (!body.length) { alert('내보낼 데이터가 없습니다'); return; }
-  const esc = v => /^\d{11,}$/.test(v) ? '="' + v + '"' : /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-  const csv = [head, ...body].map(r => r.map(esc).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }));
+  try { await loadExcelJS(); } catch (e) { alert(e.message); return; }
+  const numCol = keep.map(i => ths[i].classList.contains('num'));
+  const col = re => head.findIndex(h => re.test(h.replace(/\s/g, '')));
+  const cW = col(/운송장번호|송장번호/), cP = col(/실결제금액/), cQ = col(/배송비/), cR = col(/부자재/), cS = col(/총변상액/);
+  const doMerge = cW >= 0 && cP >= 0 && cQ >= 0 && cR >= 0 && cS >= 0;
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet((magang ? '마감클레임_' : '클레임_') + currentMonth);
+  const thin = { style: 'thin', color: { argb: 'FFBFBFBF' } }, BOX = { top: thin, left: thin, bottom: thin, right: thin }, F = { name: '맑은 고딕', size: 10 };
+  ws.addRow(head).eachCell(c => { c.font = { ...F, bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } }; c.border = BOX; c.alignment = { vertical: 'middle', horizontal: 'center' }; });
+  head.forEach((h, i) => { ws.getColumn(i + 1).width = /제품|품목명|상품명/.test(h) ? 36 : /비고/.test(h) ? 18 : /코드|번호|재출고/.test(h) ? 15 : numCol[i] ? 11 : 12; });
+  const num = v => v === '' || v == null || isNaN(Number(v)) ? null : Number(v);
+  const L = n => { let s = ''; n++; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+  const put = (cell, v, i) => { if (v === '') { cell.value = null; return; } if (/^\d{9,}$/.test(v)) { cell.value = v; cell.numFmt = '@'; return; } if (numCol[i] && num(v) != null) { cell.value = num(v); cell.numFmt = '#,##0'; return; } cell.value = v; };
+  let i = 0, r0 = 2;
+  while (i < body.length) {
+    let j = i; const w = doMerge ? body[i][cW] : '';
+    if (w) while (j + 1 < body.length && body[j + 1][cW] === w) j++;
+    const g = body.slice(i, j + 1), a = r0, z = r0 + g.length - 1;
+    g.forEach((r, k) => r.forEach((v, c) => { if (doMerge && (c === cP || c === cQ || c === cR || c === cS)) return; put(ws.getCell(a + k, c + 1), v, c); }));
+    if (doMerge) {
+      const pv = g.map(r => num(r[cP])), q = g.map(r => num(r[cQ])).find(v => v != null) ?? null, rr = g.map(r => num(r[cR])).find(v => v != null) ?? null;
+      const P = cP + 1, Q = cQ + 1, R = cR + 1, S = cS + 1;
+      // 실결제금액: 금액이 있는 칸 + 아래 빈칸 병합 (맨 앞 빈칸은 첫 금액에 포함)
+      const starts = pv.map((v, k) => v != null ? k : -1).filter(k => k >= 0);
+      if (!starts.length) { if (g.length > 1) ws.mergeCells(a, P, z, P); }
+      else starts.forEach((s, t) => { const from = t === 0 ? 0 : s, to = t + 1 < starts.length ? starts[t + 1] - 1 : g.length - 1; ws.getCell(a + from, P).value = pv[s]; if (to > from) ws.mergeCells(a + from, P, a + to, P); });
+      ws.getCell(a, Q).value = q; ws.getCell(a, R).value = rr;
+      const tot = pv.reduce((s, v) => s + (v || 0), 0) + (q || 0) + (rr || 0);
+      const lo = L(Math.min(cP, cQ, cR)), hi = L(Math.max(cP, cQ, cR));
+      ws.getCell(a, S).value = (starts.length || q != null || rr != null) ? { formula: 'SUM(' + lo + a + ':' + hi + z + ')', result: tot } : null;
+      if (g.length > 1) [Q, R, S].forEach(c => ws.mergeCells(a, c, z, c));
+      [P, Q, R, S].forEach(c => { for (let rr2 = a; rr2 <= z; rr2++) ws.getCell(rr2, c).numFmt = '#,##0'; });
+    }
+    r0 = z + 1; i = j + 1;
+  }
+  for (let r = 2; r < r0; r++) for (let c = 1; c <= head.length; c++) { const cell = ws.getCell(r, c); cell.font = F; cell.border = BOX; cell.alignment = { vertical: 'middle', horizontal: numCol[c - 1] ? 'right' : /제품|품목명|상품명|비고/.test(head[c - 1]) ? 'left' : 'center', wrapText: /제품|품목명|상품명/.test(head[c - 1]) }; }
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   const d = new Date(), ds = d.getFullYear() + String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0');
-  a.download = (stock ? '누락재고조정_' : courier ? '택배사고접수_' : magang ? '마감클레임_' : '클레임_') + currentMonth + '_' + ds + '.csv';
+  a.download = (stock ? '누락재고조정_' : courier ? '택배사고접수_' : magang ? '마감클레임_' : '클레임_') + currentMonth + '_' + ds + '.xlsx';
   document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 document.getElementById('btn-export-csv').addEventListener('click', exportClaimsCsv);
 
