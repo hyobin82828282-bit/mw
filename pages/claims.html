@@ -1505,6 +1505,9 @@ document.getElementById('excel-file-input').addEventListener('change', function(
       // 헤더 행 자동 감지 (운송장/송장 글자가 있는 행), 못 찾으면 1행을 헤더로 간주
       let headerIdx = rows.slice(0, 10).findIndex(r => r.some(c => /송장/.test(String(c))));
       if (headerIdx < 0) headerIdx = 0;
+      const hdr = (rows[headerIdx] || []).map(c => String(c).replace(/\s/g, ''));
+      const hcol = (re, def) => { const k = hdr.findIndex(h => re.test(h)); return k >= 0 ? k : def; };
+      const cPrice = hcol(/실결제/, 22), cClaimDel = hcol(/사고접수택배비/, 23);
       const imported = [];
       let nextId = 2000;
       for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -1518,7 +1521,7 @@ document.getElementById('excel-file-input').addEventListener('change', function(
         };
         const toNum = (v) => {
           if (v === '' || v === null || v === undefined) return '';
-          const n = parseFloat(v);
+          const n = parseFloat(String(v).replace(/[,원\s]/g, ''));
           return isNaN(n) ? '' : n;
         };
         // 날짜 처리: 숫자면 엑셀 시리얼 → MM/DD
@@ -1562,8 +1565,8 @@ document.getElementById('excel-file-input').addEventListener('change', function(
           courierOk: toStr(r[18]),
           stockAdjDate: toDate(r[20]),
           note: toStr(r[21]),
-          price: toNum(r[22]),
-          claimDelivery: toNum(r[23]),
+          price: toNum(r[cPrice]),
+          claimDelivery: toNum(r[cClaimDel]),
           tempZone: toStr(r[24]),
           delivery: toNum(r[25]),
           material: toNum(r[26]),
