@@ -1489,7 +1489,8 @@ document.getElementById('memo-run').addEventListener('click', () => {
 let pricePlan = [];
 (() => {
   const digits = v => String(v ?? '').replace(/\D/g, '');
-  const codeOf = v => String(v ?? '').replace(/\s/g, '');
+  const codeOf = v => { const s = String(v ?? '').replace(/\s/g, ''); return /^'?\d+(\.0+)?$/.test(s) ? s.replace(/^'|\.0+$/g, '') : s; };
+  const nameKey = (wb, name) => digits(wb) + '|N:' + String(name ?? '').replace(/\s/g, '');
   const toNum = v => { if (v === '' || v == null) return null; const n = parseFloat(String(v).replace(/[,원\s]/g, '')); return isNaN(n) ? null : n; };
   const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const keyOf = (wb, code, name) => digits(wb) + '|' + (codeOf(code) || 'N:' + String(name ?? '').replace(/\s/g, ''));
@@ -1524,16 +1525,21 @@ let pricePlan = [];
           const r = rows[i] || []; if (!digits(r[cWb])) continue;
           const k = keyOf(r[cWb], r[cCode], cName >= 0 ? r[cName] : '');
           if (!xl.has(k)) xl.set(k, []);
-          xl.get(k).push({ price: toNum(r[cPrice]), line: i + 1 });
+          const x = { price: toNum(r[cPrice]), line: i + 1, wb: digits(r[cWb]), code: codeOf(r[cCode]), name: cName >= 0 ? String(r[cName]) : '' };
+          xl.get(k).push(x);
+          if (cName >= 0 && String(r[cName]).trim()) { const nk = nameKey(r[cWb], r[cName]); if (!xl.has(nk)) xl.set(nk, []); xl.get(nk).push(x); }
         }
+        const used = new Set();
         const pg = new Map();
         data.forEach(r => { if (!digits(r.waybill)) return; const k = keyOf(r.waybill, r.productCode, r.product); if (!pg.has(k)) pg.set(k, []); pg.get(k).push(r); });
         pricePlan = [];
         const shown = [];
         let same = 0, keep = 0, miss = 0, amb = 0;
         pg.forEach((list, k) => {
-          const xs = xl.get(k);
+          // 품목코드가 다르거나 비어 있으면 같은 송장의 상품명이 똑같은 행과 매칭
+          const xs = xl.get(k) || (list[0].product ? xl.get(nameKey(list[0].waybill, list[0].product)) : null);
           if (!xs) { miss += list.length; return; }
+          xs.forEach(x => used.add(x));
           if (xs.length !== list.length) { amb += list.length; list.forEach(r => shown.push({ r, x: null, st: `건너뜀 (화면 ${list.length}행 / 엑셀 ${xs.length}행)` })); return; }
           list.forEach((r, i) => {
             const x = xs[i], cur = +r.price || 0;
@@ -1543,8 +1549,11 @@ let pricePlan = [];
             shown.push({ r, x, st: '변경', chg: true });
           });
         });
+        // 엑셀에는 금액이 있는데 화면에서 짝을 못 찾은 행
+        const orphan = [...new Set([...xl.values()].flat())].filter(x => !used.has(x) && x.price);
+        orphan.forEach(x => shown.push({ r: { waybill: x.wb, productCode: x.code, product: x.name, price: '' }, x, st: `화면에 없음 (엑셀 ${x.line}행)` }));
         shown.sort((a, b) => (b.chg ? 1 : 0) - (a.chg ? 1 : 0));
-        document.getElementById('price-summary').textContent = `[${sheetName}] 변경 ${pricePlan.length}행 · 이미 같음 ${same}행 · 유지 ${keep}행 · 건너뜀 ${amb}행 · 엑셀에 없음 ${miss}행`;
+        document.getElementById('price-summary').textContent = `[${sheetName}] 변경 ${pricePlan.length}행 · 이미 같음 ${same}행 · 유지 ${keep}행 · 건너뜀 ${amb}행 · 엑셀에 없음 ${miss}행 · 화면에 없는 엑셀 금액 ${orphan.length}행`;
         document.getElementById('price-tbody').innerHTML = shown.map(s => `<tr style="${s.chg ? '' : 'color:#8A93A6'}"><td class="mono">${esc(s.r.waybill)}</td><td class="mono">${esc(s.r.productCode)}</td><td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(s.r.product)}">${esc(s.r.product)}</td><td class="num">${(+s.r.price || 0).toLocaleString()}</td><td class="num" style="${s.chg ? 'font-weight:700' : ''}">${s.x && s.x.price != null ? s.x.price.toLocaleString() : '-'}</td><td>${s.st}</td></tr>`).join('') || '<tr><td colspan="6" style="color:#8A93A6">바꿀 금액이 없습니다.</td></tr>';
         document.getElementById('price-run').disabled = !pricePlan.length;
         document.getElementById('price-overlay').style.display = 'flex';
