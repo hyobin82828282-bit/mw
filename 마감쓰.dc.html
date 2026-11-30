@@ -2822,8 +2822,8 @@ class Component extends DCLogic {
       return { name: "임박재고", head: ["D-day","유통기한","품목코드","품목명","분류","재고수량","가용수량"],
         body: this.expiryData().map(r => [r.d, r.expiry, r.code, r.name, r.cat1 + "/" + r.cat2 + "/" + r.cat3, r.qty, r.avail]) };
     }
-    return { name: "차량출고목록", head: ["마감반영","출고일","상차지","도착지","제품","BOX","P/T","아이스팩","드라이","기타부자재",
-        "박스 단가","아이스팩 단가","드라이아이스 단가","기타부자재 단가","작업비 단가","상하차비 단가","파렛트 이동전표 단가",
+    return { name: "차량출고목록", head: ["마감반영","출고일","상차지","도착지","제품","BOX","P/T","아이스팩(중)","아이스팩(대)","드라이","기타부자재",
+        "박스 단가","아이스팩(중) 단가","아이스팩(대) 단가","드라이아이스 단가","기타부자재 단가","작업비 단가","상하차비 단가","파렛트 이동전표 단가",
         "박스비 합계","아이스팩 합계","드라이 합계","기타부자재 합계","작업비 합계","상하차비 합계","파렛트 이동합계","배차비용","총합계","비고"],
       body: s.records.map(r => this.vehCsvRow(r)) };
   }
@@ -2836,16 +2836,17 @@ class Component extends DCLogic {
     const dest = rest.replace(/^목우촌\s*/, "").replace(/\s*차량출고.*$/, "").trim() || rest;
     const box = n(r.box), plt = n(r.plt);
     const dry = d.dry != null ? n(d.dry) : 0;
-    const iceQ = d.iceQ != null ? n(d.iceQ) : n(d.iceM) + n(d.iceL) + n(d.pcm);
     const T = dry * PRICES.dry, S = n(r.ice_total) - T;
+    let iceM = n(d.iceM), iceL = n(d.iceL), uM = iceM ? PRICES.ice_m : "", uL = iceL ? PRICES.ice_l : "";
+    if (!iceM && !iceL && n(d.iceQ)) { iceM = n(d.iceQ); uM = rd(S / iceM); }
     const boxUnit = d.boxUnit != null ? n(d.boxUnit) : (box ? rd(n(r.box_total) / box) : 0);
     const otherUnit = n(d.otherUnit);
     const P = plt ? PRICES.plt_fee + PRICES.wrap : 0, W = plt * P;
     const V = n(r.work_all) - W;
     const blank = v => v ? v : "";
     return [r.closed ? "반영" : "", date, "오산센터", dest, r.name, box, plt,
-      blank(iceQ), blank(dry), otherUnit ? box : "",
-      blank(boxUnit), iceQ ? rd(S / iceQ) : "", dry ? PRICES.dry : "", blank(otherUnit), box && V ? rd(V / box) : "", blank(P), plt ? PRICES.mov_slip : "",
+      blank(iceM), blank(iceL), blank(dry), otherUnit ? box : "",
+      blank(boxUnit), uM, uL, dry ? PRICES.dry : "", blank(otherUnit), box && V ? rd(V / box) : "", blank(P), plt ? PRICES.mov_slip : "",
       n(r.box_total), S, T, n(r.other_total), V, W, n(r.mov_total), n(r.car_fee), n(r.total), r.note || ""];
   }
 
@@ -2876,7 +2877,7 @@ class Component extends DCLogic {
       const at = (names) => { for (const n of names) { const i = hdr.indexOf(n); if (i >= 0) return i; } return -1; };
       if (hdr.includes("도착지")) {
         const g = { date: at(["출고일"]), dest: at(["도착지"]), name: at(["제품"]), box: at(["BOX"]), plt: at(["P/T","PLT"]),
-          iceQ: at(["아이스팩"]), dry: at(["드라이"]), boxUnit: at(["박스단가"]), otherUnit: at(["기타부자재단가"]),
+          iceQ: at(["아이스팩"]), iceM: at(["아이스팩(중)"]), iceL: at(["아이스팩(대)"]), dry: at(["드라이"]), boxUnit: at(["박스단가"]), otherUnit: at(["기타부자재단가"]),
           R: at(["박스비합계"]), S: at(["아이스팩합계"]), T: at(["드라이합계"]), U: at(["기타부자재합계"]), V: at(["작업비합계"]),
           W: at(["상하차비합계"]), X: at(["파렛트이동합계"]), Y: at(["배차비용"]), Z: at(["총합계"]), closed: at(["마감반영"]), note: at(["비고"]) };
         if (g.dest < 0 || g.name < 0) throw new Error("도착지·제품 열을 찾지 못했습니다");
@@ -2891,7 +2892,7 @@ class Component extends DCLogic {
             box_total: sum("R"), ice_total: sum("S", "T"), other_total: sum("U"), work_all: sum("V", "W"),
             mov_total: sum("X"), car_fee: sum("Y"), total: c(r, g.Z) !== "" ? sum("Z") : sum("R","S","T","U","V","W","X","Y"),
             closed: c(r, g.closed) === "반영", note: c(r, g.note),
-            d: { iceQ: num(c(r, g.iceQ)), dry: num(c(r, g.dry)), boxUnit: num(c(r, g.boxUnit)), otherUnit: num(c(r, g.otherUnit)) }
+            d: { iceQ: num(c(r, g.iceQ)), iceM: num(c(r, g.iceM)), iceL: num(c(r, g.iceL)), dry: num(c(r, g.dry)), boxUnit: num(c(r, g.boxUnit)), otherUnit: num(c(r, g.otherUnit)) }
           };
         }).filter(x => x.name || x.box);
         this.setState(p => {

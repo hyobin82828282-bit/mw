@@ -226,6 +226,8 @@ function calcMaterial(boxCode, tempZone) {
   </div>
   <div class="toolbar-right">
     <button class="btn" id="btn-memo" title="원송장번호별 비고·실결제금액·재출고송장 일괄 수정">📝 클레임 메모</button>
+    <button class="btn" id="btn-price-import" title="누적 클레임 엑셀의 실결제금액만 송장번호·품목코드로 맞춰 채움 (다른 칸은 건드리지 않음)">💰 실결제금액 가져오기</button>
+    <input type="file" id="price-file" accept=".xlsx,.xls" style="display:none">
     <button class="btn" id="btn-import-photo" title="사진 속 송장번호와 클레임 송장이 일치하면 사진 칸에 등록">🖼 사진 가져오기</button>
     <button class="btn" id="btn-save-photo" title="체크한 행의 사진을 원래 파일명으로 저장" disabled>💾 사진저장</button>
     <button class="btn" id="btn-import-wb" title="통합내역 데이터 가져오기">📥 통합내역 가져오기</button>
@@ -384,6 +386,15 @@ function calcMaterial(boxCode, tempZone) {
     <div style="max-height:240px;overflow:auto;border:1px solid #DDE2ED;border-radius:6px"><table style="width:100%"><thead><tr><th>원송장번호</th><th>비고</th><th class="num">실결제금액</th><th>재출고송장</th><th>대상</th></tr></thead><tbody id="memo-tbody"></tbody></table></div>
     <div style="color:#5B6475">같은 송장에 여러 행이 있으면 재출고는 모든 행에, 비고·실결제금액은 첫 행에만 들어갑니다. 빨간 줄은 현재 월 목록에 없는 송장입니다.</div>
     <div class="modal-actions"><button class="btn" id="memo-cancel">취소</button><button class="btn primary" id="memo-run" disabled>반영</button></div>
+  </div>
+</div>
+<div id="price-overlay" style="position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:900;display:none;align-items:center;justify-content:center;padding:16px">
+  <div style="background:#fff;border-radius:12px;padding:20px;max-width:860px;width:100%;max-height:90vh;overflow:auto;display:flex;flex-direction:column;gap:10px;font-size:12px">
+    <h2 style="margin:0;font-size:16px">💰 엑셀에서 실결제금액 가져오기</h2>
+    <div style="color:#5B6475;line-height:1.6">송장번호와 품목코드가 모두 같은 행에만 실결제금액을 넣습니다. 다른 칸은 바뀌지 않습니다.<br>엑셀 금액이 비어 있거나 0이면 화면 금액을 그대로 둡니다. 짝을 확실히 맞출 수 없는 행은 건너뜁니다.</div>
+    <div id="price-summary" style="font-weight:600"></div>
+    <div style="max-height:380px;overflow:auto;border:1px solid #DDE2ED;border-radius:6px"><table style="width:100%"><thead><tr><th>송장번호</th><th>품목코드</th><th>상품명</th><th class="num">현재</th><th class="num">엑셀</th><th>처리</th></tr></thead><tbody id="price-tbody"></tbody></table></div>
+    <div class="modal-actions"><button class="btn" id="price-cancel">취소</button><button class="btn primary" id="price-run" disabled>반영</button></div>
   </div>
 </div>
 <div id="modal-overlay" hidden>
@@ -1474,6 +1485,96 @@ document.getElementById('memo-run').addEventListener('click', () => {
   uiAlert(`${lines}건(${rows}행) 반영했습니다.`);
 });
 
+// ===== 엑셀에서 실결제금액만 가져오기 =====
+let pricePlan = [];
+(() => {
+  const digits = v => String(v ?? '').replace(/\D/g, '');
+  const codeOf = v => { const s = String(v ?? '').replace(/\s/g, ''); return /^'?\d+(\.0+)?$/.test(s) ? s.replace(/^'|\.0+$/g, '') : s; };
+  const nameKey = (wb, name) => digits(wb) + '|N:' + String(name ?? '').replace(/\s/g, '');
+  const toNum = v => { if (v === '' || v == null) return null; const n = parseFloat(String(v).replace(/[,원\s]/g, '')); return isNaN(n) ? null : n; };
+  const esc = v => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const keyOf = (wb, code, name) => digits(wb) + '|' + (codeOf(code) || 'N:' + String(name ?? '').replace(/\s/g, ''));
+  document.getElementById('btn-price-import').addEventListener('click', () => { const f = document.getElementById('price-file'); f.value = ''; f.click(); });
+  document.getElementById('price-cancel').addEventListener('click', () => { document.getElementById('price-overlay').style.display = 'none'; pricePlan = []; });
+  document.getElementById('price-file').addEventListener('change', e => {
+    const file = e.target.files[0]; if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async ev => {
+      try {
+        if (typeof XLSX === 'undefined') throw new Error('엑셀 모듈을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.');
+        const wbk = XLSX.read(ev.target.result, { type: 'array' });
+        const m = parseInt(currentMonth.slice(4)), clean = s => s.replace(/\s/g, '');
+        let sheetName = wbk.SheetNames.find(s => clean(s) === m + '월클레임');
+        if (!sheetName) {
+          const cands = wbk.SheetNames.filter(s => s.includes('클레임') && !s.includes('통합') && !s.includes('집계'));
+          sheetName = await uiPick(`"${m}월 클레임" 시트가 없습니다. 가져올 시트를 선택하세요.`, cands.length ? cands : wbk.SheetNames.slice(0, 12));
+          if (!sheetName) return;
+        }
+        const rows = XLSX.utils.sheet_to_json(wbk.Sheets[sheetName], { header: 1, defval: '' });
+        const hi = rows.slice(0, 10).findIndex(r => r.some(c => /송장/.test(String(c))));
+        if (hi < 0) throw new Error('헤더(운송장번호) 행을 찾지 못했습니다.');
+        const hdr = rows[hi].map(c => String(c).replace(/\s/g, ''));
+        const cWb = hdr.findIndex(h => /^(운송장번호|송장번호)$/.test(h));
+        const cCode = hdr.findIndex(h => h === '품목코드');
+        const cName = hdr.findIndex(h => /상품명/.test(h));
+        const cPrice = hdr.findIndex(h => /실결제/.test(h));
+        if (cWb < 0 || cCode < 0 || cPrice < 0) throw new Error('운송장번호 / 품목코드 / 실결제금액 열을 모두 찾지 못했습니다. 누적 클레임 엑셀이 맞는지 확인해 주세요.');
+        // 같은 송장+품목이 여러 행이면 순서대로 짝지음 (행 수가 다르면 건너뜀)
+        const xl = new Map();
+        for (let i = hi + 1; i < rows.length; i++) {
+          const r = rows[i] || []; if (!digits(r[cWb])) continue;
+          const k = keyOf(r[cWb], r[cCode], cName >= 0 ? r[cName] : '');
+          if (!xl.has(k)) xl.set(k, []);
+          const x = { price: toNum(r[cPrice]), line: i + 1, wb: digits(r[cWb]), code: codeOf(r[cCode]), name: cName >= 0 ? String(r[cName]) : '' };
+          xl.get(k).push(x);
+          if (cName >= 0 && String(r[cName]).trim()) { const nk = nameKey(r[cWb], r[cName]); if (!xl.has(nk)) xl.set(nk, []); xl.get(nk).push(x); }
+        }
+        const used = new Set();
+        const pg = new Map();
+        data.forEach(r => { if (!digits(r.waybill)) return; const k = keyOf(r.waybill, r.productCode, r.product); if (!pg.has(k)) pg.set(k, []); pg.get(k).push(r); });
+        pricePlan = [];
+        const shown = [];
+        let same = 0, keep = 0, miss = 0, amb = 0;
+        pg.forEach((list, k) => {
+          // 품목코드가 다르거나 비어 있으면 같은 송장의 상품명이 똑같은 행과 매칭
+          const xs = xl.get(k) || (list[0].product ? xl.get(nameKey(list[0].waybill, list[0].product)) : null);
+          if (!xs) { miss += list.length; return; }
+          xs.forEach(x => used.add(x));
+          if (xs.length !== list.length) { amb += list.length; list.forEach(r => shown.push({ r, x: null, st: `건너뜀 (화면 ${list.length}행 / 엑셀 ${xs.length}행)` })); return; }
+          list.forEach((r, i) => {
+            const x = xs[i], cur = +r.price || 0;
+            if (x.price == null || x.price === 0) { if (cur) { keep++; shown.push({ r, x, st: '유지 (엑셀 비어있음)' }); } else same++; return; }
+            if (x.price === cur) { same++; return; }
+            pricePlan.push({ r, before: r.price, val: x.price });
+            shown.push({ r, x, st: '변경', chg: true });
+          });
+        });
+        // 엑셀에는 금액이 있는데 화면에서 짝을 못 찾은 행
+        const orphan = [...new Set([...xl.values()].flat())].filter(x => !used.has(x) && x.price);
+        orphan.forEach(x => shown.push({ r: { waybill: x.wb, productCode: x.code, product: x.name, price: '' }, x, st: `화면에 없음 (엑셀 ${x.line}행)` }));
+        shown.sort((a, b) => (b.chg ? 1 : 0) - (a.chg ? 1 : 0));
+        document.getElementById('price-summary').textContent = `[${sheetName}] 변경 ${pricePlan.length}행 · 이미 같음 ${same}행 · 유지 ${keep}행 · 건너뜀 ${amb}행 · 엑셀에 없음 ${miss}행 · 화면에 없는 엑셀 금액 ${orphan.length}행`;
+        document.getElementById('price-tbody').innerHTML = shown.map(s => `<tr style="${s.chg ? '' : 'color:#8A93A6'}"><td class="mono">${esc(s.r.waybill)}</td><td class="mono">${esc(s.r.productCode)}</td><td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(s.r.product)}">${esc(s.r.product)}</td><td class="num">${(+s.r.price || 0).toLocaleString()}</td><td class="num" style="${s.chg ? 'font-weight:700' : ''}">${s.x && s.x.price != null ? s.x.price.toLocaleString() : '-'}</td><td>${s.st}</td></tr>`).join('') || '<tr><td colspan="6" style="color:#8A93A6">바꿀 금액이 없습니다.</td></tr>';
+        document.getElementById('price-run').disabled = !pricePlan.length;
+        document.getElementById('price-overlay').style.display = 'flex';
+      } catch (err) { uiAlert('파일 읽기 오류: ' + err.message); console.error(err); }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+  document.getElementById('price-run').addEventListener('click', async () => {
+    // 미리보기 이후 바뀐 행(삭제·직접수정)은 반영하지 않음
+    const ok = pricePlan.filter(p => data.includes(p.r) && p.r.price === p.before);
+    const backup = ok.map(p => ({ r: p.r, before: p.before }));
+    ok.forEach(p => { p.r.price = p.val; });
+    saveData(); render();
+    document.getElementById('price-overlay').style.display = 'none';
+    const skipped = pricePlan.length - ok.length;
+    pricePlan = [];
+    const undo = await uiDialog(`${ok.length}행의 실결제금액을 반영했습니다.` + (skipped ? `\n(미리보기 이후 바뀐 ${skipped}행은 제외)` : ''), [{ label: '되돌리기', value: true }, { label: '확인', value: false, primary: true }]);
+    if (undo) { backup.forEach(b => { if (data.includes(b.r)) b.r.price = b.before; }); saveData(); render(); uiAlert('되돌렸습니다.'); }
+  });
+})();
+
 document.getElementById('btn-import-excel')?.addEventListener('click', () => {
   document.getElementById('excel-file-input').value = '';
   document.getElementById('excel-file-input').click();
@@ -1505,6 +1606,9 @@ document.getElementById('excel-file-input').addEventListener('change', function(
       // 헤더 행 자동 감지 (운송장/송장 글자가 있는 행), 못 찾으면 1행을 헤더로 간주
       let headerIdx = rows.slice(0, 10).findIndex(r => r.some(c => /송장/.test(String(c))));
       if (headerIdx < 0) headerIdx = 0;
+      const hdr = (rows[headerIdx] || []).map(c => String(c).replace(/\s/g, ''));
+      const hcol = (re, def) => { const k = hdr.findIndex(h => re.test(h)); return k >= 0 ? k : def; };
+      const cPrice = hcol(/실결제/, 22), cClaimDel = hcol(/사고접수택배비/, 23);
       const imported = [];
       let nextId = 2000;
       for (let i = headerIdx + 1; i < rows.length; i++) {
@@ -1518,7 +1622,7 @@ document.getElementById('excel-file-input').addEventListener('change', function(
         };
         const toNum = (v) => {
           if (v === '' || v === null || v === undefined) return '';
-          const n = parseFloat(v);
+          const n = parseFloat(String(v).replace(/[,원\s]/g, ''));
           return isNaN(n) ? '' : n;
         };
         // 날짜 처리: 숫자면 엑셀 시리얼 → MM/DD
@@ -1562,8 +1666,8 @@ document.getElementById('excel-file-input').addEventListener('change', function(
           courierOk: toStr(r[18]),
           stockAdjDate: toDate(r[20]),
           note: toStr(r[21]),
-          price: toNum(r[22]),
-          claimDelivery: toNum(r[23]),
+          price: toNum(r[cPrice]),
+          claimDelivery: toNum(r[cClaimDel]),
           tempZone: toStr(r[24]),
           delivery: toNum(r[25]),
           material: toNum(r[26]),

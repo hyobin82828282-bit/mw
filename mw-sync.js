@@ -72,7 +72,9 @@
   }
   const stamp = obj => Object.assign({}, obj, { _at: Date.now(), _by: name(), _dev: dev });
   function put(coll, obj) { if (obj && obj.id != null) queue(coll + "/" + enc(obj.id), { j: JSON.stringify(stamp(obj)) }); }
-  function del(coll, id) { queue(coll + "/" + enc(id), { j: JSON.stringify({ id, _del: true, _at: Date.now(), _by: name(), _dev: dev }) }); }
+  // 지운 기록 내용을 _prev로 남겨 두어 나중에 되살릴 수 있게 함
+  function del(coll, id, prev) { const t = { id, _del: true, _at: Date.now(), _by: name(), _dev: dev }; if (prev) { const p = Object.assign({}, prev); delete p._prev; t._prev = p; } queue(coll + "/" + enc(id), { j: JSON.stringify(t) }); }
+  function deleted(coll) { return all(coll).filter(x => x._del); }
   function all(coll) {
     const o = mirror[coll] || {};
     return Object.keys(o).map(k => { try { return JSON.parse(o[k].j); } catch (e) { return null; } }).filter(Boolean);
@@ -146,7 +148,7 @@
   }
   window.MwSync = {
     photoGet, photoPut,
-    start, configure, disconnect, claimOwner, setPin, takeOwner, put, del, list, tombs,
+    start, configure, disconnect, claimOwner, setPin, takeOwner, put, del, list, tombs, deleted,
     hasPin: () => !!mirror.ownerPin, ownerName: () => mirror.ownerName || "", putBlob, blob, putMap, map,
     url: base, name, dev: () => dev, isOwner, ready: () => ready, status: () => st,
     joinKey: () => "mw_sync_joined:" + base(),

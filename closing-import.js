@@ -574,11 +574,53 @@
     return plain.slice().buffer;
   }
 
+  // ── 열 위치 고정: 열 글자 대신 머리글로 찾기 (시트에 열이 추가돼도 같은 품목 열로) ──
+  // 코드의 기본 열 글자(쿠팡·홈쇼핑 기본표)는 기본 양식(closing-template.xlsx) 기준 → 머리글을 읽어 지금 파일의 열로 바꿔요
+  let TPL_WB = null, ACTIVE_WB = null; const HK_CACHE = new WeakMap();
+  const tplReady = Promise.resolve().then(() => fetch((window.__resources && window.__resources.closingTemplate) || './closing-template.xlsx'))
+    .then(r => r.arrayBuffer()).then(ab => E().Workbook.load(ab)).then(wb => { TPL_WB = wb; }).catch(() => {});
+  function headKeys(wb, sheetName) {
+    if (!wb) return null; const sh = wb.byName[sheetName]; if (!sh) return null;
+    let per = HK_CACHE.get(wb); if (!per) HK_CACHE.set(wb, per = {});
+    const sig = sh.maxC + ':' + sh.maxR + ':' + (wb.__rev || 0); if (per[sheetName] && per[sheetName].sig === sig) return per[sheetName];
+    const En = E(); let first = 0;
+    for (let r = 1; r <= Math.min(sh.maxR, 60); r++) { const v = wb.value(sh, 'A' + r); if (typeof v === 'number' && v > 30000) { first = r; break; } }
+    const last = Math.max(1, Math.min((first || 4) - 1, 6));
+    const txt = (c, r) => { const v = wb.value(sh, En.colName(c) + r); return typeof v === 'string' ? noSpace(v).replace(/\d{4}년|\d{1,2}월/g, '') : ''; };
+    const carry = {}, byCol = {}, byKey = {}, byLeaf = {}, seenK = {}, seenL = {};
+    for (let c = 2; c <= sh.maxC; c++) {
+      const parts = [];
+      for (let r = 1; r <= last; r++) { const t = txt(c, r); if (r < last) { if (t) carry[r] = t; parts.push(carry[r] || ''); } else parts.push(t); }
+      const leaf = parts.slice(1).join('|'); if (!leaf.replace(/\|/g, '')) continue;
+      const k = parts.join('|'), ki = k + '#' + (seenK[k] = (seenK[k] || 0) + 1), li = leaf + '#' + (seenL[leaf] = (seenL[leaf] || 0) + 1), col = En.colName(c);
+      byCol[col] = { key: ki, leaf: li }; byKey[ki] = col; byLeaf[li] = col;
+    }
+    return (per[sheetName] = { sig, byCol, byKey, byLeaf });
+  }
+  // 저장된 머리글 → 지금 열
+  function colByHead(wb, sheetName, h) {
+    const cur = headKeys(wb, sheetName); if (!cur || !h) return null;
+    if (cur.byKey[h.key]) return cur.byKey[h.key];
+    const lk = Object.values(cur.byCol).filter(x => x.leaf === h.leaf); return lk.length ? cur.byLeaf[h.leaf] : null;
+  }
+  // 기본 양식의 열 글자 → 지금 파일의 같은 머리글 열 (못 찾으면 그대로)
+  function tplCol(sheetName, col, wb) {
+    wb = wb || ACTIVE_WB; if (!col || col === '-' || !TPL_WB || !wb || wb === TPL_WB) return col;
+    const t = headKeys(TPL_WB, sheetName), h = t && t.byCol[col]; if (!h) return col;
+    return colByHead(wb, sheetName, h) || col;
+  }
+  function headOf(wb, sheetName, col) { const k = headKeys(wb, sheetName); return k && k.byCol[col] ? k.byCol[col] : null; }
+  function useWorkbook(wb) { ACTIVE_WB = wb; }
+
   // ── 쿠팡택배 박스 ──
   const COUPANG_COLS = [['B', '쿠팡 샘플 (극소)'], ['C', '쿠팡 샘플'], ['D', '쿠팡_450g'], ['E', '쿠팡_육포 30~35g'], ['F', '쿠팡_캔햄 1.8kg'], ['G', '쿠팡_육포100g'], ['H', '쿠팡_뚝심'], ['I', '쿠팡_선물세트'], ['J', '쿠팡_700g·850g·펫사료'], ['K', '로켓그로스_사료']];
   const CP_MAP_KEY = 'closing.v1.coupangMap';
   function loadCoupangMap() { try { return JSON.parse(localStorage.getItem(CP_MAP_KEY) || '{}'); } catch (e) { return {}; } }
   function saveCoupangMap(m) { try { localStorage.setItem(CP_MAP_KEY, JSON.stringify(m)); } catch (e) {} }
+  // 입수로 안 떨어지는 나머지 박스를 넣을 열 (키: 날짜|품목코드, 값: 열 또는 '-'=넣지 않음)
+  const CP_REM_KEY = 'closing.v1.coupangRem';
+  function loadCoupangRem() { try { return JSON.parse(localStorage.getItem(CP_REM_KEY) || '{}'); } catch (e) { return {}; } }
+  function saveCoupangRem(m) { try { localStorage.setItem(CP_REM_KEY, JSON.stringify(m)); } catch (e) {} }
   let IPSU = null;
   const ipsuOf = code => { if (!IPSU) { IPSU = new Map(); for (const d of ITEM_DB) if (d.i) IPSU.set(String(d.c), d.i); } return IPSU.get(String(code)) || 0; };
   function coupangCol(name, mall) {
@@ -598,19 +640,20 @@
     const v = (r, c) => wb.value(sh, E().colName(c) + r);
     const h = []; for (let c = 1; c <= sh.maxC; c++) h[c] = noSpace(str(v(1, c)));
     const col = (...ns) => { for (const n of ns) { const i = h.indexOf(n); if (i > 0) return i; } return -1; };
-    const iD = col('출고처리일', '출고확정일', '출고요청일'), iQ = col('수량'), iC = col('품목코드'), iN = col('품목명'), iM = col('쇼핑몰명');
+    const iD = col('출고처리일', '출고확정일', '출고요청일'), iQ = col('수량'), iC = col('품목코드'), iN = col('품목명'), iM = col('쇼핑몰명'), iW = col('송장번호');
     if (iD < 0 || iQ < 0 || iC < 0) throw new Error('WMS 출고현황 형식이 아니에요 (출고처리일·수량·품목코드 열이 없어요)');
     const out = [];
     for (let r = 2; r <= sh.maxR; r++) {
       const code = str(v(r, iC)); if (!code) continue;
       const d = str(v(r, iD)).slice(0, 10), q = num(v(r, iQ));
       if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !q) continue;
-      out.push({ date: d, qty: q, code, name: str(v(r, iN)).replace(/[\r\n]+/g, ' ').trim(), mall: iM > 0 ? str(v(r, iM)) : '' });
+      out.push({ date: d, qty: q, code, name: str(v(r, iN)).replace(/[\r\n]+/g, ' ').trim(), mall: iM > 0 ? str(v(r, iM)) : '', inv: (iW > 0 ? str(v(r, iW)) : '') || 'r' + r });
     }
     return out;
   }
-  // 한 줄 = 송장 1개. 박스 = 수량 ÷ 입수, 남는 수량은 쿠팡 샘플(C) 1박스
-  function coupangBoxes(lines, ym, map) {
+  // 송장마다 박스 = 수량 ÷ 입수(몫). 입수보다 적은 송장만 쿠팡 샘플(C) 1박스 · 몫이 있으면 남는 수량은 같은 박스에 포함
+  function coupangBoxes(lines, ym, map, remMap) {
+    remMap = remMap || {}; const remList = [];
     const days = {}, unassigned = {}, matched = {}, add = (d, c, n) => { (days[d] = days[d] || {})[c] = (days[d][c] || 0) + n; };
     let other = 0, sample = 0, sets = 0; const sampleList = {}, perDay = {};
     for (const l of lines) {
@@ -618,18 +661,18 @@
       const m = map[l.code] || {}, c = m.col || coupangCol(l.name, l.mall), ip = +m.ipsu || ipsuOf(l.code);
       if (!c || !ip) { const u = unassigned[l.code] = unassigned[l.code] || { code: l.code, name: l.name, qty: 0, lines: 0, days: new Set(), col: c, ipsu: ip || '' }; u.qty += l.qty; u.lines++; u.days.add(+l.date.slice(8)); continue; }
       const mt = matched[l.code] = matched[l.code] || { code: l.code, name: l.name, qty: 0, lines: 0, days: new Set(), col: c, ipsu: ip, custom: !!map[l.code] }; mt.qty += l.qty; mt.lines++; mt.days.add(+l.date.slice(8));
-      // 같은 날 같은 품목이 할당으로 나뉘어 들어오면 합친 뒤 입수로 나눔
-      const k = l.date + '|' + l.code + '|' + c;
-      (perDay[k] = perDay[k] || { date: l.date, code: l.code, name: l.name, col: c, ip, qty: 0, n: 0 }).qty += l.qty; perDay[k].n++;
+      // 같은 송장에 같은 품목이 여러 줄(할당 분리)이면 합친 뒤 입수로 나눔 · 송장이 다르면 따로 나눔
+      const inv = l.inv || '', k = l.date + '|' + l.code + '|' + c + '|' + inv;
+      (perDay[k] = perDay[k] || { date: l.date, code: l.code, name: l.name, col: c, ip, qty: 0, n: 0, inv }).qty += l.qty; perDay[k].n++;
     }
     for (const p of Object.values(perDay)) {
       const b = Math.floor(p.qty / p.ip), rem = p.qty % p.ip;
       if (b) add(p.date, p.col, b);
-      if (rem) { add(p.date, 'C', 1); sample++; (sampleList[p.code] = sampleList[p.code] || { code: p.code, name: p.name, ipsu: p.ip, hits: [] }).hits.push(`${+p.date.slice(5, 7)}/${+p.date.slice(8)} ${p.qty}개${p.n > 1 ? `(${p.n}줄 합산)` : ''} · 나머지 ${rem}`); }
+      if (rem && !b) { const rk = p.date + '|' + p.code + '|' + p.inv, rv = remMap[rk] ?? remMap[p.date + '|' + p.code], rc = (rv && typeof rv === 'object' ? rv.col : rv) || 'C', rn = rv && typeof rv === 'object' && rv.n != null ? +rv.n : 1; if (rc !== '-' && rn > 0) add(p.date, rc, rn); remList.push({ key: rk, date: p.date, code: p.code, name: p.name, ipsu: p.ip, qty: p.qty, rem, col: rc, n: rn, boxCol: p.col, inv: /^r\d+$/.test(p.inv) ? '' : p.inv }); sample++; (sampleList[p.code] = sampleList[p.code] || { code: p.code, name: p.name, ipsu: p.ip, hits: [] }).hits.push(`${+p.date.slice(5, 7)}/${+p.date.slice(8)} ${p.qty}개${p.n > 1 ? `(${p.n}줄 합산)` : ''} · 나머지 ${rem}`); }
       if (p.col === 'I') sets++;
     }
     const fix = u => Object.assign(u, { days: [...u.days].sort((a, b) => a - b) });
-    return { days, unassigned: Object.values(unassigned).map(fix), matched: Object.values(matched).map(fix).sort((a, b) => a.col.localeCompare(b.col) || b.qty - a.qty), other, sample, sets, sampleList: Object.values(sampleList) };
+    return { days, unassigned: Object.values(unassigned).map(fix), matched: Object.values(matched).map(fix).sort((a, b) => a.col.localeCompare(b.col) || b.qty - a.qty), other, sample, sets, sampleList: Object.values(sampleList), remList: remList.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code)) };
   }
   const serialDay = s => { const d = new Date(Math.round((s - 25569) * 864e5)); return d.toISOString().slice(0, 10); };
   function applyCoupang(wb, days) {
@@ -638,8 +681,8 @@
     for (let r = 4; r <= sh.maxR; r++) {
       const a = wb.value(sh, 'A' + r); if (typeof a !== 'number') { if (rows) break; continue; }
       rows++; const has = !!days[serialDay(a)]; if (!has) continue; const d = days[serialDay(a)]; filled++;
-      for (const [c] of COUPANG_COLS) {
-        const want = d[c] || '', cell = sh.cells[c + r]; if (cell && cell.f) continue;
+      for (const [c0] of COUPANG_COLS) {
+        const c = tplCol('쿠팡택배', c0, wb), want = d[c0] || '', cell = sh.cells[c + r]; if (cell && cell.f) continue;
         if ((cell ? cell.v ?? '' : '') === want) continue;
         wb.setCell('쿠팡택배', c + r, want);
       }
@@ -706,8 +749,21 @@
     throw new Error('출고현황 파일에서 출고처리일·품목코드·수량 머리글을 찾지 못했어요');
   }
   const HS_RULES_KEY = 'closing.v1.shipRules';
-  function loadShipRules() { try { return JSON.parse(localStorage.getItem(HS_RULES_KEY) || '[]'); } catch (e) { return []; } }
-  function saveShipRules(r) { try { localStorage.setItem(HS_RULES_KEY, JSON.stringify(r)); } catch (e) {} }
+  // 규칙은 열 글자와 함께 머리글(head)을 저장 → 열이 추가돼도 같은 머리글 열로. 머리글 없는 예전 규칙은 기본 양식 기준으로 한 번 옮겨 적어요
+  function loadShipRules() {
+    let r; try { r = JSON.parse(localStorage.getItem(HS_RULES_KEY) || '[]'); } catch (e) { return []; }
+    if (TPL_WB && r.some(x => x.col && !x.head)) {
+      const t = headKeys(TPL_WB, '홈쇼핑'); let ch = false;
+      for (const x of r) if (x.col && !x.head && t && t.byCol[x.col]) { x.head = t.byCol[x.col]; ch = true; }
+      if (ch) try { localStorage.setItem(HS_RULES_KEY, JSON.stringify(r)); } catch (e) {}
+    }
+    return r;
+  }
+  function saveShipRules(r) {
+    for (const x of r) { if (!x.col) continue; const h = ACTIVE_WB && headOf(ACTIVE_WB, '홈쇼핑', x.col); if (h && (!x.head || colByHead(ACTIVE_WB, '홈쇼핑', x.head) !== x.col)) x.head = h; }
+    try { localStorage.setItem(HS_RULES_KEY, JSON.stringify(r)); } catch (e) {}
+  }
+  const ruleCol = r => (r.head && ACTIVE_WB && colByHead(ACTIVE_WB, '홈쇼핑', r.head)) || r.col;
   function homeshopBoxes(lines, ym, rules) {
     const inMonth = lines.filter(l => !ym || l.day.replace(/-/g, '').slice(0, 6) === ym);
     const res = { cells: {}, unmapped: [], days: [...new Set(inMonth.map(l => l.day))].sort(), otherMonth: lines.length - inMonth.length, lines: inMonth.length,
@@ -724,7 +780,8 @@
       const it = p.items.get(l.code); if (it) it.qty += l.qty; else p.items.set(l.code, { code: l.code, name: l.name, qty: l.qty });
       pkgs.set(pk, p);
     }
-    const one = (code, qty, mall) => mine.find(r => !r.combo && r.code === code && r.mall === mall && r.qty != null && +r.qty === +qty) || mine.find(r => !r.combo && r.code === code && r.mall === mall && r.qty == null) || HOMESHOP_MAP.find(r => r.code === code && (r.mall ? mall.toLowerCase().includes(r.mall.toLowerCase()) : !mall));
+    const one0 = (code, qty, mall) => { const u = mine.find(r => !r.combo && r.code === code && r.mall === mall && r.qty != null && +r.qty === +qty) || mine.find(r => !r.combo && r.code === code && r.mall === mall && r.qty == null); if (u) return { ...u, col: ruleCol(u) }; const b = HOMESHOP_MAP.find(r => r.code === code && (r.mall ? mall.toLowerCase().includes(r.mall.toLowerCase()) : !mall)); return b ? { ...b, col: tplCol('홈쇼핑', b.col) } : null; };
+    const one = one0;
     for (const p of pkgs.values()) {
       const items = [...p.items.values()].sort((a, b) => a.code.localeCompare(b.code));
       const combo = items.length > 1 ? items.map(i => i.code + '*' + i.qty).join('+') : null;
@@ -737,7 +794,7 @@
       // 단품: 송장당 수량별 지정 → 품목 전체 지정 → 기본표 / 합포장: 조합 지정 → (들어간 품목이 모두 같은 열이면) 그 열
       let m;
       if (l.combo) {
-        m = mine.find(r => r.combo === l.combo && r.mall === l.mall);
+        m = mine.find(r => r.combo === l.combo && r.mall === l.mall); if (m) m = { ...m, col: ruleCol(m) };
         if (!m) { const cols = l.combo.split('+').map(s => { const [c, q] = s.split('*'); const x = one(c, q, l.mall); return x ? x.col : null; }); if (cols.every(c => c && c === cols[0])) m = { col: cols[0] }; }
       } else m = one(l.code, l.qty, l.mall);
       const label = l.combo ? `${l.name} · 합포장 총 ${l.qty}개` : `${l.name} · 송장당 ${l.qty}개`;
@@ -981,8 +1038,9 @@
 
   window.ClosingImport = {
     STOCKCOUNT_COLS, readCountSummary, readFlowOut, stockCountGroups, countTotals,
+    useWorkbook, tplCol, tplReady,
     homeshopLines, homeshopBoxes, boxColumns, applyShip, planShip, saveShip, loadShipRules, saveShipRules,
-    COUPANG_COLS, coupangLines, coupangBoxes, applyCoupang, loadCoupangDays, saveCoupangDays, loadCoupangMap, saveCoupangMap,
+    COUPANG_COLS, coupangLines, coupangBoxes, applyCoupang, loadCoupangDays, saveCoupangDays, loadCoupangMap, saveCoupangMap, loadCoupangRem, saveCoupangRem,
     ready, closingMonth, decodeText, parseCsv,
     RETURNS_COLS, returnsFromCsv, returnsFromXlsx,
     CLAIMS_COLS, CLAIMS_MERGE_COLS, claimsFromXlsx, claimGroups,
