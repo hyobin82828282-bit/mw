@@ -589,8 +589,14 @@ let editingId = null;
 const selIds = new Set();
 let currentView = 'claims';
 let currentMonth = (() => {
-  try { const s = localStorage.getItem('claims_cur_month'); if (/^\d{6}$/.test(s || '')) return s; } catch(e) {}
-  const d = new Date(); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0');
+  const d = new Date(), now = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0');
+  try {
+    const s = localStorage.getItem('claims_cur_month'), at = localStorage.getItem('claims_cur_month_at');
+    // 달이 바뀌면 이번 달로 자동 전환, 같은 달 안에서 고른 월은 유지
+    if (/^\d{6}$/.test(s || '') && (at ? at === now : s >= now)) return s;
+    localStorage.setItem('claims_cur_month', now); localStorage.setItem('claims_cur_month_at', now);
+  } catch(e) {}
+  return now;
 })();
 
 function getStorageKey() { return 'claims_v3_' + currentMonth; }
@@ -755,7 +761,7 @@ window.addEventListener('storage', e => {
 function switchMonth(ym) {
   saveData(); // 현재 월 데이터 저장
   currentMonth = ym;
-  try { localStorage.setItem('claims_cur_month', ym); } catch(e) {}
+  try { localStorage.setItem('claims_cur_month', ym); const d = new Date(); localStorage.setItem('claims_cur_month_at', d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0')); } catch(e) {}
   initData();  // 새 월 데이터 로드
   claimSync.connect();
   // h1 및 탭 업데이트
