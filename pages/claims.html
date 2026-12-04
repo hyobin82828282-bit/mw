@@ -203,6 +203,7 @@ function calcMaterial(boxCode, tempZone) {
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="office-decrypt.js"></script>
 <script src="../wb-store.js"></script>
+<script src="../stock-format.js"></script>
 <input type="file" id="excel-file-input" accept=".xlsx,.xls" style="display:none">
 <input type="file" id="photo-file-input" accept="image/*" multiple style="display:none">
 
@@ -1190,7 +1191,8 @@ document.getElementById('stock-file').addEventListener('change', e => {
       const wb = XLSX.read(ev.target.result, { type: 'array', cellDates: false });
       let out = null;
       for (const n of wb.SheetNames) {
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: true });
+        let rows = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: true });
+        if (window.StockFormat) rows = StockFormat.toLegacy(rows);
         const hi = rows.slice(0, 20).findIndex(r => r.some(c => String(c).trim() === '품목코드') && r.some(c => String(c).trim() === '유통기한'));
         if (hi < 0) continue;
         const h = rows[hi].map(c => String(c ?? '').trim()), ix = k => h.indexOf(k);

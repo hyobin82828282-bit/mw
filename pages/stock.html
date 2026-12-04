@@ -340,7 +340,8 @@
           품목명 키워드와 재고상태(가용/불용(대기))로 걸러 <code>냉동</code> · <code>상온,냉장</code> 실사표를 만들고
           분류1→2→3 순으로 정렬합니다. 이상재고(불량/임박/분실/파손/불용)는 같은 자리에서 <code>폐기대상</code> 시트로도 뽑아 드립니다.
           단, <b>불용(임박)이라도 유통기한이 오늘 기준 D+3 이상</b>이면 재고로 두어 실사표에 넣고 유통기한 칸을 노랗게 표시합니다.
-          <code>제외품목</code> 시트도 결과 파일에 함께 만들어지며, 품목코드별 품목명·가용수량을 원본 Sheet1에서 찾아 자동으로 채워 넣습니다. 수량은 모두 Sheet1 K열(가용수량) 기준이며, 시트별 합계가 K열 합계와 맞는지 자동으로 확인합니다.</p>
+          <code>제외품목</code> 시트도 결과 파일에 함께 만들어지며, 품목코드별 품목명·가용수량을 원본 Sheet1에서 찾아 자동으로 채워 넣습니다. 수량은 모두 Sheet1 K열(가용수량) 기준이며, 시트별 합계가 K열 합계와 맞는지 자동으로 확인합니다.<br>
+          <b>WMS 로케이션재고 양식(12/15~)도 그대로 올리면 됩니다.</b> 상품코드→품목코드 · 상품명→품목명 · 소비기한→유통기한 · 로케이션(T-15-01)→분류1·2·3 · 가용(가용)→가용 으로 바꿔 Sheet1을 만듭니다.</p>
         <div class="row">
           <label class="filepick" id="pick1">
             <input type="file" id="file1" accept=".xlsm,.xlsx" />
@@ -440,6 +441,7 @@
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script src="../stock-format.js"></script>
 <script>
   /* ===== 재고실사 로직 (python inventory_audit.py 포팅) ===== */
   const InventoryLogic = (function () {
@@ -1495,6 +1497,7 @@
         const buf = await input.files[0].arrayBuffer();
         const wb = new ExcelJS.Workbook();
         await wb.xlsx.load(buf);
+        if (window.StockFormat) StockFormat.fixExcelJs(wb);
         prepareExcludeSheet(wb);
         const result = InventoryLogic.buildCountSheets(wb);
         const disposalCount = InventoryLogic.buildDisposalSheet(wb);
@@ -1590,6 +1593,7 @@
         const buf = await input.files[0].arrayBuffer();
         const wb = new ExcelJS.Workbook();
         await wb.xlsx.load(buf);
+        if (window.StockFormat) StockFormat.fixExcelJs(wb);
         prepareExcludeSheet(wb);
         const result = InventoryLogic.buildWmsCsv(wb);
         step3Csv = result.count ? await InventoryLogic.buildAdjustXlsx(result.rows) : null;
