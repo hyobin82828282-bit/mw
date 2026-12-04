@@ -340,6 +340,7 @@ function calcMaterial(boxCode, tempZone) {
       2. <b>가져오기</b> 버튼 클릭<br><br>
       <b>인식 열:</b> <code>품목코드(I)</code> · <code>품목명(L)</code> · <code>쇼핑몰명(Z)</code> · <code>수량(AA)</code> · <code>실결제금액(AC)</code> · <code>수취인명(AE)</code> · <code>송장번호(AQ)</code> · <code>출고등록일시(BK)</code><br>
       <code>채널명(X)</code>이 <b>스마트스토어(도착보장)</b>이면 쇼핑몰명은 <b>도착보장</b>으로 자동 채움<br>
+      <b>통합관리 양식(12/15 출고분부터)도 같이 인식:</b> <code>송장번호</code> · <code>상품명</code> · <code>상품코드</code> · <code>주문수량</code> · <code>판매단가</code> · <code>수취인 명</code> · <code>출고완료일</code> · <code>판매 채널명</code> (사방넷 주문은 <code>비고</code>의 쇼핑몰명 사용)<br>
       첫 행이 헤더면 자동 감지, 아니면 A~K 열 순서 기준으로 처리합니다.<br>
       <b>기존 운송장 값은 덮어쓰지 않고, 빠진 상품·빈 칸만 보충합니다.</b> (쉼표로 묶인 추가송장은 각각 조회 가능)
     </div>
@@ -2505,6 +2506,11 @@ document.getElementById('import-run').addEventListener('click', async () => {
     '품목명': 'product', '상품명': 'product', '품목': 'product',
     '수량': 'qty',
     '실결제금액': 'amount',
+    // 통합관리 양식 (12/15 출고분부터)
+    '판매채널명': 'channel', '판매점': 'shop', '비고': 'memo',
+    '출고완료일': 'shipDone', '출고확정일': 'shipDone2', '출고요청일': 'shipReq',
+    '업체품목코드': 'sku', '상품코드': 'pcode',
+    '주문수량': 'qty', '판매단가': 'unitPrice',
   };
 
   // 첫 행이 헤더면 자동 감지, 아니면 A~K 열 순서 기준
@@ -2535,12 +2541,23 @@ document.getElementById('import-run').addEventListener('click', async () => {
     if(!wbList.length) { skipped++; continue; }
     const channel = str(cell('channel'));
     let mall = str(cell('mall'));
-    // X열 채널명이 스마트스토어(도착보장)이면 쇼핑몰명 = 도착보장
-    if(channel.replace(/\s+/g, '') === '스마트스토어(도착보장)') mall = '도착보장';
+    // 통합관리 양식: 쇼핑몰명 열이 없음 → 판매점 → (사방넷이면) 비고에 적힌 쇼핑몰 → 판매채널명
+    if(!mall) {
+      const memo = str(cell('memo'));
+      mall = str(cell('shop')) || (/사방넷/.test(channel) && memo && memo.length <= 15 ? memo : '') || channel;
+    }
+    // 채널명이 스마트스토어(도착보장)이면 쇼핑몰명 = 도착보장
+    if(/스마트스토어\(도착보장\)$/.test(channel.replace(/\s+/g, ''))) mall = '도착보장';
     const name = str(cell('name'));
-    const ship = parseShipDate(cell('ship'));
-    const ym = parseShipYm(cell('ship'));
-    const item = { code: normWb(cell('code')), product: str(cell('product')), qty: num(cell('qty')), amount: num(cell('amount')) };
+    // 출고일: 출고완료일 → 출고확정일 → 출고등록일시 → 출고요청일
+    const shipRaw = [cell('shipDone'), cell('shipDone2'), cell('ship'), cell('shipReq')].find(v => str(v)) ?? '';
+    const ship = parseShipDate(shipRaw);
+    const ym = parseShipYm(shipRaw);
+    // 품목코드: 품목코드 → 상품코드 / 금액: 실결제금액 → 판매단가(0 제외)
+    const code = normWb(cell('code')) || normWb(cell('pcode'));
+    let amount = num(cell('amount'));
+    if(amount === '') { const up = num(cell('unitPrice')); if(up !== '' && up > 0) amount = up; }
+    const item = { code, product: str(cell('product')), qty: num(cell('qty')), amount };
 
     const e = wbList.map(w => newCache[w]).find(Boolean) || { mall, name, ship, ym, products: [], items: [] };
     if(!e.ym && ym) e.ym = ym;
