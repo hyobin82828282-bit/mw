@@ -1141,7 +1141,7 @@
 
     <sc-if value="{{ keepClaims }}">
       <div style="display:{{ dispClaims }};flex:1;flex-direction:column;min-height:0">
-        <iframe src="pages/claims.html?v=20261204a" style="flex:1;width:100%;min-height:100vh;border:0;background:#fff"></iframe>
+        <iframe src="pages/claims.html?v=20261204b" style="flex:1;width:100%;min-height:100vh;border:0;background:#fff"></iframe>
       </div>
     </sc-if>
     <sc-if value="{{ keepClaimsX }}">
@@ -1161,7 +1161,7 @@
     </sc-if>
     <sc-if value="{{ keepStock }}">
       <div style="display:{{ dispStock }};flex:1;flex-direction:column;min-height:0">
-        <iframe src="pages/stock.html?v=20261031e" style="flex:1;width:100%;min-height:100vh;border:0;background:#fff"></iframe>
+        <iframe src="pages/stock.html?v=20261204b" style="flex:1;width:100%;min-height:100vh;border:0;background:#fff"></iframe>
       </div>
     </sc-if>
 
@@ -2659,8 +2659,9 @@ class Component extends DCLogic {
   async handleExpFile(file) {
     if (!file) return;
     try {
-      const [xl, ex] = await Promise.all([import("./xlsx-lite.js"), import("./exclude-list.js")]);
+      const [xl, ex] = await Promise.all([import("./xlsx-lite.js"), import("./exclude-list.js"), import("./stock-format.js")]);
       const sheets = await xl.readXlsx(await file.arrayBuffer());
+      sheets.forEach(sh => { sh.rows = StockFormat.toLegacy(sh.rows); });
       let hdr = null, sheet = null, hrow = 0;
       for (const sh of sheets) {
         for (let i = 0; i < Math.min(sh.rows.length, 15); i++) {
@@ -3673,8 +3674,9 @@ class Component extends DCLogic {
     if (!file) return;
     this.setState({ grMsg: "재고현황 읽는 중...", grDlErr: "" });
     try {
-      const xl = await import("./xlsx-lite.js");
+      const [xl] = await Promise.all([import("./xlsx-lite.js"), import("./stock-format.js")]);
       const sheets = await xl.readXlsx(await file.arrayBuffer());
+      sheets.forEach(sh => { sh.rows = StockFormat.toLegacy(sh.rows); });
       let out = null;
       for (const sh of sheets) {
         const rows = sh.rows || [];
